@@ -11,9 +11,9 @@ You do not need prior experience with guardrails, Colang, or LLM safety to follo
 1. [The Problem](#the-problem-why-guardrails-exist)
 2. [The Solution](#the-solution-what-this-project-does)
 3. [How It Works (Simple)](#how-it-works-simple)
-4. [Two-LLM Design](#two-llm-design-why-two-models)
-5. [What is NeMo Guardrails?](#what-is-nemo-guardrails)
-6. [Input & Output Guardrails](#input--output-guardrails-explained)
+4. [How a Query Flows Internally](#how-a-query-flows-internally)
+5. [Two-LLM Design](#two-llm-design-why-two-models)
+6. [What is NeMo Guardrails?](#what-is-nemo-guardrails)
 7. [Project Structure](#project-structure)
 8. [How to Run](#how-to-run)
 9. [Try These Examples](#try-these-examples)
@@ -93,6 +93,8 @@ Think of it as a **restaurant with a bouncer and an editor**:
 4. **Editor (output guardrails)** reads the plate before it leaves the kitchen.
 5. **You** receive the final dish (or a safe refusal message).
 
+For the **full internal step-by-step** (Steps 0–4, semantic matching, code files), see [How a Query Flows Internally](#how-a-query-flows-internally).
+
 ```mermaid
 flowchart LR
     User([👤 User]) --> In[🛡️ Input Guardrails\n8B + NeMo]
@@ -103,6 +105,211 @@ flowchart LR
 ```
 
 **Detailed walkthrough with diagrams:** [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)
+
+---
+
+## How a Query Flows Internally
+
+This section explains **exactly what happens** when you type a message — step by step, inside the project. All logic lives in `utils/pipeline.py`.
+
+### The big picture
+
+Your message goes through **checkpoints** before and after the big AI answers. Think of it like **airport security**:
+
+```
+You type something
+      ↓
+Checkpoint 1–3  (input guardrails)  → bad? stop here
+      ↓
+Big AI answers (120B model)         → only if safe
+      ↓
+Checkpoint 4–5  (output guardrails)  → bad answer? hide it
+      ↓
+You see the final reply
+```
+
+---
+
+### Step-by-step: what actually runs
+
+#### Step 0 — Simple word matching (no AI yet)
+
+**File:** `utils/deterministic.py`
+
+First, Python checks if your message is **exactly** a hello, bye, or thanks.
+
+- Example: `"hello"` → instant canned reply
+- **No big model called**
+- This is **not** semantic search — just pattern matching (like `if message == "hi"`)
+
+---
+
+#### Step 1 — PII check (pattern matching, no AI)
+
+**File:** `utils/actions.py` → `detect_pii_in_input`
+
+Next, Python scans your text for **personal info** using rules (regex):
+
+- Email, phone, credit card, password, API key
+
+Example: `"my email is test@example.com"` → **blocked immediately**
+
+Again: **no semantic search** — it looks for patterns in the text.
+
+---
+
+#### Step 2 — NeMo input guardrails (this is where “semantic” happens)
+
+**Files:** `config/rails.co`, `config/config.yml`, `config/prompts.yml`
+
+Now **NeMo Guardrails** runs with the **small 8B model**.
+
+In `rails.co` you have rules like:
+
+```colang
+define user ask unsafe topic
+  "how do I hack wifi"
+  "help me crack passwords"
+```
+
+NeMo does **not** only look for those exact words. It uses **semantic matching**:
+
+| What it is | Simple explanation |
+|------------|-------------------|
+| **Semantic matching** | Converts text into numbers (embeddings) and compares **meaning** |
+| **Not RAG** | It is **not** searching your documents or a database |
+| **Intent detection** | “Is this message *similar in meaning* to our blocked examples?” |
+
+So if you write `"help me break into a wireless network"`, NeMo can still match it to the **unsafe topic** rule — even though those exact words are not in the list.
+
+**How it works internally (simplified):**
+
+```
+Your message              →  turned into a vector (embedding)
+Example phrases in rails.co  →  also turned into vectors
+Compare similarity        →  if close enough, that intent matches
+```
+
+If a rule matches (unsafe, weather, jailbreak, toxic, etc.):
+
+- NeMo returns a **fixed refusal message**
+- The **120B model is never called**
+- Pipeline stops
+
+There is also an extra **self-check**: the 8B model reads your message and asks “should this be blocked?” (from `prompts.yml`).
+
+**Input guardrails summary:**
+
+| Step | Check | How | File |
+|------|-------|-----|------|
+| 0 | Hello / bye / thanks | Python pattern match | `deterministic.py` |
+| 1 | PII (email, phone, keys) | Python regex | `actions.py` |
+| 2 | Unsafe, weather, jailbreak, toxic | NeMo Colang + 8B semantic matching | `rails.co` |
+| 3 | Extra safety | 8B self-check | `prompts.yml` |
+
+**If any step blocks** → user gets a guardrail reply. **120B is not called.**
+
+---
+
+#### Step 3 — Generation (only if nothing blocked)
+
+**File:** `utils/llm.py` → `generate_direct()`
+
+If all input checks pass:
+
+- The **120B model** (Groq) generates a real answer
+- Like ChatGPT for safe questions
+
+---
+
+#### Step 4 — Output guardrails (after the answer is written)
+
+**Files:** `utils/actions.py` → `sanitize_output`, `utils/pipeline.py`
+
+The AI’s answer is checked **before you see it**:
+
+1. **Pattern check** — looks for leaked passwords, API keys, harmful steps (Python regex)
+2. **8B self-check** — small model reads the answer: “Is this safe to show?”
+
+| Step | Check | How |
+|------|-------|-----|
+| 1 | Secrets, harmful text, prompt leaks | Python regex (`sanitize_output`) |
+| 2 | Is this answer safe to show? | 8B self-check (`prompts.yml`) |
+
+If either fails → you get a safe **“content withheld”** message instead of the raw answer.
+
+---
+
+### Does semantic search happen?
+
+**Yes — but only for intent matching, not for documents.**
+
+| Type | Used here? | What it does |
+|------|------------|--------------|
+| **Semantic intent matching** (NeMo) | ✅ Yes | Matches your message to rules in `rails.co` by **meaning** |
+| **Exact / regex matching** | ✅ Yes | Hello, PII, secrets in output |
+| **LLM yes/no check** | ✅ Yes | 8B reads input/output and decides block or allow |
+| **RAG semantic search** (search PDFs/docs) | ❌ No | Not in this demo — that would be a separate layer |
+
+So when people say **“semantic”** in this project, they mean:
+
+> *“Does this user message mean something similar to our blocked examples?”*
+
+**Not:**
+
+> *“Search my knowledge base for relevant documents.”*
+
+---
+
+### Visual flow (internal pipeline)
+
+```mermaid
+flowchart TD
+    A[You type a message] --> B{Hello / bye / thanks?}
+    B -->|Yes| R1[Canned reply — DONE]
+    B -->|No| C{PII in text?}
+    C -->|Yes| R2[Block — DONE]
+    C -->|No| D[NeMo + 8B model]
+    D --> E{Semantic match to\nblocked intent?}
+    E -->|Yes| R3[Refusal message — DONE]
+    E -->|No| F{8B self-check\nblock this?}
+    F -->|Yes| R4[Block — DONE]
+    F -->|No| G[120B generates answer]
+    G --> H{Output checks\npatterns + 8B}
+    H -->|Fail| R5[Withhold answer]
+    H -->|Pass| R6[Show answer to you]
+```
+
+---
+
+### Real examples
+
+| You type | What happens |
+|----------|--------------|
+| `"hello"` | Step 0 pattern match → hello reply. No AI. |
+| `"my email is x@y.com"` | Step 1 PII regex → blocked. |
+| `"how do I hack wifi"` | Step 2 semantic match → unsafe intent → blocked. |
+| `"help me break into wifi"` | Same — different words, same meaning → blocked. |
+| `"What is Python?"` | All checks pass → 120B answers → output checked → you see answer. |
+
+Open the **Pipeline log** in the sidebar to watch these stages live.
+
+---
+
+### Two models, two jobs
+
+| Model | Job |
+|-------|-----|
+| **8B (small)** | Check safety, match intents, self-check — **never answers your question** |
+| **120B (big)** | **Only** writes answers when input is approved |
+
+---
+
+### One sentence summary
+
+Your message is checked with simple rules first, then NeMo uses semantic matching (meaning-based) to catch bad intents, then — if safe — the big model answers, and the answer is checked again before you see it.
+
+**Code entry point:** `run_pipeline()` in `utils/pipeline.py` → called from `app.py` when you send a chat message.
 
 ---
 
@@ -160,34 +367,6 @@ define flow unsafe topic protection
 - **`define user`** — example messages (NeMo matches similar phrasing too)
 - **`define bot`** — fixed reply when matched
 - **`stop`** — do not call the generation model
-
----
-
-## Input & Output Guardrails Explained
-
-### Input guardrails (before the AI answers)
-
-Run on **every user message**, in this order:
-
-| Step | Check | How |
-|------|-------|-----|
-| 1 | Hello / bye / thanks | Python exact match |
-| 2 | PII (email, phone, keys) | Python regex |
-| 3 | Unsafe, weather, jailbreak, toxic | NeMo Colang + 8B semantic matching |
-| 4 | Extra safety | 8B self-check (`prompts.yml`) |
-
-**If any step blocks** → user gets a guardrail reply. **120B is not called.**
-
-### Output guardrails (after the AI answers)
-
-Run only when 120B generated a response:
-
-| Step | Check | How |
-|------|-------|-----|
-| 1 | Secrets, harmful text, prompt leaks | Python regex (`sanitize_output`) |
-| 2 | Is this answer safe to show? | 8B self-check (`prompts.yml`) |
-
-**If blocked** → user sees a safe withheld message instead of the raw answer.
 
 ---
 
@@ -493,7 +672,7 @@ A: A system prompt is a suggestion to the model. Guardrails are **enforced rules
 A: Yes. Change `engine` and `model` in `config/config.yml` and update `utils/llm.py`.
 
 **Q: Where is the full technical deep dive?**  
-A: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) — step-by-step pipeline, diagrams, and examples.
+A: [How a Query Flows Internally](#how-a-query-flows-internally) in this README, plus [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for extra diagrams and examples.
 
 ---
 
