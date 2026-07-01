@@ -1,0 +1,14 @@
+# Core UI
+streamlit>=1.35.0
+
+# NeMo Guardrails — real guardrail framework (not simulated)
+nemoguardrails>=0.9.0
+fastembed>=0.2.0
+
+# Groq LLM backend (OpenAI-compatible API)
+langchain>=0.2.0
+langchain-core>=0.2.0
+langchain-groq>=0.1.9
+
+# Environment variable loading
+python-dotenv>=1.0.0

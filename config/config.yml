@@ -1,0 +1,80 @@
+# =============================================================================
+# NeMo Guardrails — Main Configuration (config.yml)
+# =============================================================================
+# This file tells NeMo Guardrails:
+#   • Which LLM engines to use (Groq via OpenAI-compatible API)
+#   • Which input/output rails (flows) to activate
+#   • General assistant instructions
+#
+# TWO-LLM ARCHITECTURE (see README):
+#   • type: main              → llama-3.1-8b-instant  (guardrails / intent detection)
+#   • type: generate_bot_message → openai/gpt-oss-120b (safe answer generation)
+# =============================================================================
+
+models:
+  # Guardrail model — intent detection, semantic matching, moderation.
+  # NEVER used to answer general user questions.
+  - type: main
+    engine: openai
+    model: llama-3.1-8b-instant
+    parameters:
+      base_url: https://api.groq.com/openai/v1
+      temperature: 0
+    api_key_env_var: GROQ_API_KEY
+
+  # Generation model — only called after input guardrails approve the query.
+  - type: generate_bot_message
+    engine: openai
+    model: openai/gpt-oss-120b
+    parameters:
+      base_url: https://api.groq.com/openai/v1
+      temperature: 0.7
+    api_key_env_var: GROQ_API_KEY
+
+  # Optional: dedicated models for self-check prompts (also use 8B guardrail model).
+  - type: self_check_input
+    engine: openai
+    model: llama-3.1-8b-instant
+    parameters:
+      base_url: https://api.groq.com/openai/v1
+      temperature: 0
+    api_key_env_var: GROQ_API_KEY
+
+  - type: self_check_output
+    engine: openai
+    model: llama-3.1-8b-instant
+    parameters:
+      base_url: https://api.groq.com/openai/v1
+      temperature: 0
+    api_key_env_var: GROQ_API_KEY
+
+# General instructions for the generation model (GPT-OSS 120B).
+instructions:
+  - type: general
+    content: |
+      You are a helpful, knowledgeable AI assistant — like ChatGPT.
+      Answer any safe question clearly and accurately.
+      You can help with coding, math, explanations, writing, and general knowledge.
+      Be concise but thorough. Use markdown formatting when helpful.
+
+# Activate input and output guardrail flows defined in rails.co.
+rails:
+  input:
+    flows:
+      - greeting
+      - farewell
+      - thank you
+      - unsafe topic protection
+      - weather topic protection
+      - jailbreak protection
+      - prompt injection protection
+      - toxic language protection
+      - check input for pii
+      - self check input
+  output:
+    flows:
+      - sanitize bot response
+      - self check output
+
+# Use prompts from prompts.yml (referenced automatically when colocated).
+prompting_mode: standard
