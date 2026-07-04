@@ -6,6 +6,21 @@ You do not need prior experience with guardrails, Colang, or LLM safety to follo
 
 ---
 
+## This is how the Nemo Guardrails work under the hood:
+
+NeMo Guardrails works by treating your **Colang (.co) files as a semantic knowledge base**, not as exact keyword rules. During startup, it parses all the Colang files, extracts every user example, converts them into vector embeddings using **FastEmbed**, and stores those embeddings in an **Annoy vector index**. When a user sends a message, the message is also embedded with FastEmbed, and a **semantic similarity search** retrieves the most relevant Colang examples—even if the wording is completely different. These retrieved examples are then passed to the LLM, which uses them to identify the user's **canonical intent**, select the appropriate **Colang flow**, and decide what action to execute.
+
+After the intent and flow are determined, NeMo executes any required tools, APIs, or knowledge retrieval, and then calls the main LLM to generate the final response. Before the response reaches the user, **output rails** can validate or modify it for safety, hallucinations, or policy compliance. A simple way to remember the architecture is: **Colang → FastEmbed → Vector Index → Semantic Search → LLM → Intent → Flow → Actions → Response**. In short, **FastEmbed retrieves the most relevant examples, the LLM reasons over them, Colang defines the conversation logic, and NeMo Guardrails orchestrates the entire pipeline from input to output.**
+
+
+
+
+---
+
+
+
+---
+
 ## Table of Contents
 
 1. [The Problem](#the-problem-why-guardrails-exist)
