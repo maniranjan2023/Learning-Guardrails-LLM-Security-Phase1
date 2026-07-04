@@ -5,6 +5,7 @@ A beginner-friendly chat application that shows **how to build safe AI assistant
 You do not need prior experience with guardrails, Colang, or LLM safety to follow this project. Start here, then read the deeper guide in **[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)**.
 
 ---
+---
 
 ## This is how the Nemo Guardrails work under the hood:
 
